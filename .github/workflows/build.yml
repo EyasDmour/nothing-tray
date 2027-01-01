@@ -1,0 +1,50 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+
+      - name: Check that the tray app starts and stays running
+        shell: pwsh
+        run: |
+          $first = Start-Process target/release/nothing-tray.exe -PassThru
+          Start-Sleep 8
+          if ($first.HasExited) { throw "Exited with code $($first.ExitCode)" }
+          $second = Start-Process target/release/nothing-tray.exe -PassThru
+          if (-not $second.WaitForExit(5000)) { throw "A second copy kept running" }
+          Stop-Process $first
+
+      - name: Check that the probe runs
+        shell: cmd
+        run: target\release\nothing-tray-probe.exe < nul
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nothing-tray
+          path: target/release/nothing-tray*.exe
+          if-no-files-found: error
+
+      - name: Publish prerelease
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" target/release/nothing-tray.exe target/release/nothing-tray-probe.exe
+          --prerelease --title "Nothing Tray $GITHUB_REF_NAME" --notes-file docs/test-release.md
